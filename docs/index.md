@@ -1,4 +1,4 @@
-# 📜 DocETL: A System for Complex Document Processing
+# DocETL: A System for Complex Document Processing
 
 [![GitHub](https://img.shields.io/github/stars/ucbepic/docetl?style=social)](https://github.com/ucbepic/docetl)
 [![Website](https://img.shields.io/badge/Website-docetl.org-blue)](https://docetl.org)
@@ -19,25 +19,81 @@ DocETL is a tool for creating and executing LLM-powered data processing pipeline
     - You're working with long documents that don't fit into a single prompt or are too lengthy for effective LLM reasoning
     - You have validation criteria and want tasks to automatically retry when the validation fails
 
-## 🚀 Features
+## Features
 
 - **Rich Suite of Operators**: Tailored for complex data processing, including specialized operators like "resolve" for entity resolution and "gather" for maintaining context when splitting documents.
 - **Low-Code Interface**: Define your pipeline and prompts easily using YAML. You have 100% control over the prompts.
 - **Flexible Processing**: Handle various document types and processing tasks across domains like law, medicine, and social sciences.
 - **Accuracy Optimization**: Our optimizer leverages LLM agents to experiment with different logically-equivalent rewrites of your pipeline and automatically selects the most accurate version. This includes finding limits of how many documents to process in a single reduce operation before the accuracy plateaus.
 
-## ⚡ Getting Started
+## Getting Started
 
-To get started with DocETL:
+DocETL supports two ways to define pipelines:
 
-1. Install the package (see [installation](installation.md) for detailed instructions)
-2. Define your pipeline in a YAML file. Want to use an LLM like ChatGPT or Claude to help you write your pipeline? See [docetl.org/llms.txt](https://docetl.org/llms.txt) for a big prompt you can copy paste into ChatGPT or Claude, before describing your task.
-3. Run your pipeline using the DocETL command-line interface
+### Python API (recommended)
+
+```python
+import docetl
+
+docetl.default_model = "gpt-4o-mini"
+
+results = (
+    docetl.read_json("input.json")
+    .map(prompt="Classify: {{ input.text }}", output={"schema": {"category": "str"}})
+    .reduce(reduce_key="category", prompt="Summarize: {{ inputs }}", output={"schema": {"summary": "str"}})
+    .collect()
+)
+```
+
+See the [Python API guide](python/index.md) for the full reference.
+
+### YAML (low-code)
+
+Define your pipeline declaratively, then run it from the CLI:
+
+```yaml
+default_model: gpt-4o-mini
+datasets:
+  docs:
+    type: file
+    path: input.json
+operations:
+  - name: classify
+    type: map
+    prompt: "Classify: {{ input.text }}"
+    output:
+      schema:
+        category: str
+pipeline:
+  steps:
+    - name: step1
+      input: docs
+      operations: [classify]
+  output:
+    type: file
+    path: output.json
+```
+
+```bash
+docetl run pipeline.yaml
+```
+
+See the [YAML tutorial](tutorial.md) for a complete walkthrough.
+
+### Pandas Integration
+
+For quick exploration on existing DataFrames, use the `.semantic` accessor:
+
+```python
+df.semantic.map(prompt="...", output={"schema": {"field": "str"}})
+```
+
+See the [Pandas integration guide](pandas/index.md) for details.
 
 !!! tip "Fastest Way: Claude Code"
     Clone this repo and run `claude` to use the built-in DocETL skill. Just describe your data processing task and Claude will create and run the pipeline for you. See [Quick Start (Claude Code)](quickstart-claude-code.md) for details.
 
-## 🏛️ Project Origin
+## Project Origin
 
 DocETL was created by members of the EPIC Data Lab and Data Systems and Foundations group at UC Berkeley. The EPIC (Effective Programming, Interaction, and Computation with Data) Lab focuses on developing low-code and no-code interfaces for data work, powered by next-generation predictive programming techniques. DocETL is one of the projects that emerged from our research efforts to streamline complex document processing tasks.
 

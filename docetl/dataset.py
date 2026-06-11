@@ -30,7 +30,7 @@ def create_parsing_tool_map(
     return {tool.name: tool for tool in parsing_tools}
 
 
-class Dataset:
+class DataLoader:
     """
     A class representing a dataset with various loading and parsing capabilities.
 
@@ -156,7 +156,7 @@ class Dataset:
         if self.type == "file":
             if not isinstance(path_or_data, str):
                 raise ValueError("For type 'file', path_or_data must be a string")
-            valid_extensions = (".json", ".csv")
+            valid_extensions = (".json", ".csv", ".parquet")
             if not path_or_data.lower().endswith(valid_extensions):
                 raise ValueError(f"Path must end with one of {valid_extensions}")
         elif self.type == "memory":
@@ -205,11 +205,17 @@ class Dataset:
         Returns:
             str: A string representation of the Dataset object.
         """
-        return f"Dataset(type='{self.type}', source='{self.source}', path_or_data='{self.path_or_data}', parsing={self.parsing})"
+        return f"DataLoader(type='{self.type}', source='{self.source}', path_or_data='{self.path_or_data}', parsing={self.parsing})"
 
-    def load(self) -> list[dict]:
+    def load(self, limit: int | None = None) -> list[dict]:
         """
         Load the dataset from the specified path or return the in-memory data.
+
+        Args:
+            limit (int | None): If given, load only the first *limit* raw
+                rows (streaming for CSV/Parquet, so a small sample of a
+                large file is cheap). Parsing tools are applied after the
+                limit, i.e. to just the sampled rows.
 
         Returns:
             list[dict]: A list of dictionaries representing the dataset.
@@ -218,7 +224,10 @@ class Dataset:
             ValueError: If the file extension is unsupported.
         """
         if self.type == "memory":
-            return self._apply_parsing_tools(self.path_or_data)
+            data = self.path_or_data
+            if limit is not None:
+                data = data[:limit]
+            return self._apply_parsing_tools(data)
 
         _, ext = os.path.splitext(self.path_or_data.lower())
 
@@ -227,16 +236,77 @@ class Dataset:
 
             with open(self.path_or_data, "r") as f:
                 data = json.load(f)
+            if limit is not None:
+                data = data[:limit]
         elif ext == ".csv":
             import csv
+            import itertools
 
             with open(self.path_or_data, "r") as f:
                 reader = csv.DictReader(f)
-                data = list(reader)
+                data = list(
+                    itertools.islice(reader, limit) if limit is not None else reader
+                )
+        elif ext == ".parquet":
+            data = self._read_parquet(limit)
         else:
             raise ValueError(f"Unsupported file extension: {ext}")
 
         return self._apply_parsing_tools(data)
+
+    def _read_parquet(self, limit: int | None) -> list[dict]:
+        if limit is not None:
+            try:
+                import pyarrow.parquet as pq
+
+                batches = []
+                rows = 0
+                for batch in pq.ParquetFile(self.path_or_data).iter_batches():
+                    batches.append(batch)
+                    rows += batch.num_rows
+                    if rows >= limit:
+                        break
+                if batches:
+                    import pyarrow as pa
+
+                    table = pa.Table.from_batches(batches)
+                    return table.to_pylist()[:limit]
+                return []
+            except ImportError:
+                pass
+            return (
+                pd.read_parquet(self.path_or_data).head(limit).to_dict(orient="records")
+            )
+        return pd.read_parquet(self.path_or_data).to_dict(orient="records")
+
+    def count(self) -> int:
+        """Number of rows the dataset loads to, computed cheaply when possible.
+
+        With parsing tools configured the data must be fully loaded and
+        parsed (parsing can change the row count). Otherwise Parquet uses
+        file metadata and CSV streams line counts without building dicts.
+        """
+        if self.parsing:
+            return len(self.load())
+
+        if self.type == "memory":
+            return len(self.path_or_data)
+
+        _, ext = os.path.splitext(self.path_or_data.lower())
+        if ext == ".parquet":
+            try:
+                import pyarrow.parquet as pq
+
+                return pq.ParquetFile(self.path_or_data).metadata.num_rows
+            except ImportError:
+                pass
+        elif ext == ".csv":
+            import csv
+
+            with open(self.path_or_data, "r") as f:
+                return sum(1 for _ in csv.DictReader(f))
+
+        return len(self.load())
 
     def _process_item(
         self,
@@ -313,75 +383,3 @@ class Dataset:
             data = new_data
 
         return data
-
-    def sample(self, n: int, random: bool = True) -> list[dict]:
-        """
-        Sample n items from the dataset.
-
-        Args:
-            n (int): Number of items to sample.
-            random (bool): If True, sample randomly. If False, take the first n items.
-
-        Returns:
-            list[dict]: A list of n sampled items.
-
-        Raises:
-            ValueError: If the sample size is larger than the dataset size or if the file extension is unsupported.
-        """
-        if self.type == "memory":
-            import random as rd
-
-            data = self.path_or_data
-            if n > len(data):
-                raise ValueError(
-                    f"Sample size {n} is larger than dataset size {len(data)}"
-                )
-            if random:
-                sampled_data = (
-                    data.sample(n=n)
-                    if isinstance(data, pd.DataFrame)
-                    else rd.sample(data, n)
-                )
-            else:
-                sampled_data = (
-                    data.iloc[:n] if isinstance(data, pd.DataFrame) else data[:n]
-                )
-            return self._apply_parsing_tools(sampled_data)
-
-        _, ext = os.path.splitext(self.path_or_data.lower())
-
-        if ext == ".json":
-            import json
-            import random as rd
-
-            with open(self.path_or_data, "r") as f:
-                if random:
-                    data = json.load(f)
-                    if n > len(data):
-                        raise ValueError(
-                            f"Sample size {n} is larger than dataset size {len(data)}"
-                        )
-                    sampled_data = rd.sample(data, n)
-                else:
-                    return json.load(f)[:n]
-
-        elif ext == ".csv":
-            import csv
-            import random as rd
-
-            with open(self.path_or_data, "r") as f:
-                reader = csv.DictReader(f)
-                if random:
-                    data = list(reader)
-                    if n > len(data):
-                        raise ValueError(
-                            f"Sample size {n} is larger than dataset size {len(data)}"
-                        )
-                    sampled_data = rd.sample(data, n)
-                else:
-                    sampled_data = [next(reader) for _ in range(n)]
-
-        else:
-            raise ValueError(f"Unsupported file extension: {ext}")
-
-        return self._apply_parsing_tools(sampled_data)
